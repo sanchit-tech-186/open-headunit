@@ -92,6 +92,9 @@
     <color name="home_self">#1F5FAE</color>
     <color name="home_monochrome">#3A3F47</color>
     <color name="home_countdown_ring">#99FFFFFF</color>
+    <!-- The standby cluster's accent, a soft Android Auto blue. -->
+    <color name="home_cluster_accent">#A8C7FA</color>
+    <color name="home_cluster_accent_extreme">#7FA6DF</color>
 
     <color name="home_extreme_panel">#000000</color>
     <color name="home_extreme_panel_stroke">#161616</color>

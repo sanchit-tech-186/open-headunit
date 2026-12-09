@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_cluster_trip">TRIP A</string>
+    <string name="home_cluster_odo">ODO km</string>
+    <string name="home_cluster_unit">km/h</string>
+    <string name="home_trip_reset">Trip A reset</string>
+</resources>
