@@ -2140,8 +2140,13 @@ class Settings(private val context: Context) {
 
     /** Date and time on the home screen. Off by default: the driver asks for them. */
     var showHomeClock: Boolean
-        get() = prefs.getBoolean("show-home-clock", false)
+        get() = prefs.getBoolean("show-home-clock", true)
         set(value) { prefs.edit().putBoolean("show-home-clock", value).apply() }
+
+    /** The dial, odometer and trip cluster on the standby home. On by default in this fork. */
+    var showHomeCluster: Boolean
+        get() = prefs.getBoolean("show-home-cluster", true)
+        set(value) { prefs.edit().putBoolean("show-home-cluster", value).apply() }
 
     /** The speed this unit's GPS reports, on the home screen. Off by default, and it needs the
      *  location permission. */
