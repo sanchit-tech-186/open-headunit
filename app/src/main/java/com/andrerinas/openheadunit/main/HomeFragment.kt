@@ -74,7 +74,9 @@ import com.andrerinas.openheadunit.connection.self.SelfLaunchPath
 import com.andrerinas.openheadunit.connection.self.SelfLaunchRoutePolicy
 import com.andrerinas.openheadunit.connection.self.SelfLauncherManager
 import com.andrerinas.openheadunit.utils.BluetoothHelper
+import com.andrerinas.openheadunit.location.DistanceTracker
 import com.andrerinas.openheadunit.location.LocationHolder
+import com.andrerinas.openheadunit.view.HomeClusterView
 import com.andrerinas.openheadunit.connection.usb.UsbAccessoryMode
 import com.andrerinas.openheadunit.connection.usb.UsbPermissionAskPolicy
 import com.andrerinas.openheadunit.connection.usb.UsbPermissionAsks
@@ -152,6 +154,7 @@ class HomeFragment : Fragment() {
     private var homeInfoTicker: Job? = null
     private var gpsListener: LocationListener? = null
     private var gpsSpeedKmh: Int? = null
+    private var clusterView: HomeClusterView? = null
     /** The launcher home on a small screen, where the main button's card gives way to the rest. */
     private var compactHome = false
     /** The launcher home on a very wide unit, where the favorites sit beside the card. */
@@ -235,6 +238,15 @@ class HomeFragment : Fragment() {
         primaryAction = container.findViewById(R.id.home_primary_action)
         primaryCancel = container.findViewById(R.id.home_primary_cancel)
         favoriteSlots = HomeUiHelper.favoriteSlotIds.mapNotNull { container.findViewById(it) }
+        DistanceTracker.init(container.context)
+        clusterView = container.findViewById<HomeClusterView>(R.id.home_cluster)?.also { cluster ->
+            cluster.setOnLongClickListener {
+                DistanceTracker.resetTrip()
+                renderCluster()
+                ToastUtils.showToast(cluster.context, cluster.context.getString(R.string.home_trip_reset), Toast.LENGTH_SHORT)
+                true
+            }
+        }
         pageCount = 1
         widgetRowOverflows = false
         // A fit still waiting on the previous view would never run, and block every later one.
@@ -670,6 +682,50 @@ class HomeFragment : Fragment() {
             speed = HomeUiHelper.speedText(gpsSpeedKmh),
             countdownVisible = decision?.status == HomePrimaryPolicy.Status.RECONNECTING
         )
+        renderCluster()
+    }
+
+    /**
+     * Whether the main page can hold the cluster without squeezing the card below what its
+     * content needs. Measured from the card's own content and the favorites row, never from the
+     * cluster's current size, so showing it cannot flip the answer.
+     */
+    private fun clusterHasRoom(): Boolean {
+        val root = view ?: return false
+        val main = root.findViewById<View>(R.id.home_page_main) ?: return false
+        val card = root.findViewById<View>(R.id.home_primary_card) ?: return false
+        if (main.height <= 0) {
+            // Not laid out yet: ask again once it is, but never from an already laid out view.
+            if (!main.isLaidOut) main.doOnLayout { renderCluster() }
+            return false
+        }
+        val gap = resources.getDimensionPixelSize(R.dimen.home_gap)
+        val area = root.findViewById<View>(R.id.home_favorites_area)
+        val below = if (area != null && area.visibility == View.VISIBLE && area.parent === main) area.height + gap else 0
+        val clusterMin = (CLUSTER_MIN_HEIGHT_DP * resources.displayMetrics.density).toInt()
+        return main.height - below >= cardMinimumHeight(card) + gap + clusterMin
+    }
+
+    /**
+     * The standby cluster: shown only while the home is idle, on a layout with room (not the
+     * compact or side-by-side launcher homes, where the main page is not a plain column).
+     */
+    private fun renderCluster() {
+        val ctx = context ?: return
+        val cluster = clusterView ?: return
+        val idle = decision?.let { HomePagesHintPolicy.isIdle(it.status) } ?: true
+        val show = App.provide(ctx).settings.showHomeCluster && idle &&
+            !compactHome && !ultrawideHome && clusterHasRoom()
+        cluster.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        val palette = homePalette(ctx)
+        val accent = ContextCompat.getColor(
+            ctx,
+            if (palette.mode == HomeThemePolicy.Mode.EXTREME_DARK) R.color.home_cluster_accent_extreme
+            else R.color.home_cluster_accent
+        )
+        cluster.setColors(palette.panel, palette.panelStroke, palette.text, palette.textMuted, accent, palette.slotStroke)
+        cluster.setReadings(gpsSpeedKmh, DistanceTracker.odometerKm(), DistanceTracker.tripKm())
     }
 
     // The format follows the unit's locale and its 12/24 hour setting, which is what the driver
@@ -686,8 +742,9 @@ class HomeFragment : Fragment() {
         homeInfoTicker = null
         stopSpeedUpdates()
         gpsSpeedKmh = null
-        if (!appSettings.showHomeClock && !appSettings.showHomeSpeed) return
-        if (appSettings.showHomeSpeed) {
+        val wantsSpeed = appSettings.showHomeSpeed || appSettings.showHomeCluster
+        if (!appSettings.showHomeClock && !wantsSpeed) return
+        if (wantsSpeed) {
             // Whatever the unit already knows, so the readout is not blank while the chip locks.
             gpsSpeedKmh = LocationHolder.currentGpsFix(requireContext(), SPEED_MAX_AGE_MS)
                 ?.takeIf { it.hasSpeed() }
@@ -708,6 +765,7 @@ class HomeFragment : Fragment() {
     }
 
     private fun stopHomeInfo() {
+        DistanceTracker.flush()
         homeInfoTicker?.cancel()
         homeInfoTicker = null
         stopSpeedUpdates()
@@ -733,6 +791,7 @@ class HomeFragment : Fragment() {
         val listener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
                 gpsSpeedKmh = if (location.hasSpeed()) kmh(location.speed) else null
+                DistanceTracker.onFix(location)
                 renderHomeInfo()
             }
 
@@ -3387,10 +3446,14 @@ class HomeFragment : Fragment() {
         private const val MINUTE_MS = 60_000L
         private const val CLOCK_SLACK_MS = 250L
         private const val SPEED_INTERVAL_MS = 1_000L
+        /** The least height the cluster gets; below it the cluster steps aside for the card. */
+        private const val CLUSTER_MIN_HEIGHT_DP = 110
         /** Older than this and the speed is shown as unknown: a stale reading is worse than none. */
         private const val SPEED_MAX_AGE_MS = 10_000L
         /** Where the main button's card stops fitting and the favorites take over. */
-        private const val COMPACT_HEIGHT_DP = 360
+        // Fork change: was 360. A phone on a bike is 320-360dp tall in landscape, and below the
+        // threshold the favorites were moved to a page of their own.
+        private const val COMPACT_HEIGHT_DP = 300
         /** How long the home waits before the pages hint, so notices and auto-connect go first. */
         private const val PAGES_HINT_DELAY_MS = 1500L
         /** Below this height the pages hint uses its smaller callout, as on an 800x480 unit. */
