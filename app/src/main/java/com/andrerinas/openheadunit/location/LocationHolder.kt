@@ -31,6 +31,7 @@ object LocationHolder {
     fun update(location: Location?) {
         if (location == null) return
         if (location.latitude == 0.0 && location.longitude == 0.0) return
+        DistanceTracker.onFix(location)
         val previous = lastFix
         if (previous == null || location.time >= previous.time) {
             lastFix = location
