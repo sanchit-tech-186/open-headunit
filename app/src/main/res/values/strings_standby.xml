@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="standby_quote">धैर्य सर्वत्र साधनम्।</string>
+    <string name="standby_android_auto">Android Auto</string>
+    <string name="standby_ride_time">Ride time</string>
+    <string name="standby_chip">Standby</string>
+    <string name="standby_off_for_session">Standby is off until the next connection</string>
+    <string name="standby_set_odometer">Set odometer (km)</string>
+</resources>
