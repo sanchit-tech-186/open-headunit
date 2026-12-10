@@ -89,6 +89,7 @@ import com.andrerinas.openheadunit.utils.TsMainUiAudioChannel
 import com.andrerinas.openheadunit.view.OverlayTouchView
 import com.andrerinas.openheadunit.view.PerformanceOverlay
 import com.andrerinas.openheadunit.view.NightProjectionOverlay
+import com.andrerinas.openheadunit.view.StandbyController
 import com.andrerinas.openheadunit.utils.HeadUnitScreenConfig
 import com.andrerinas.openheadunit.utils.ProjectionHealthRecorder
 import com.andrerinas.openheadunit.utils.ScreenOrientationPolicy
@@ -220,6 +221,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
     private var activityFullscreenOverride: Settings.FullscreenMode? = null
     private var touchOverlayView: OverlayTouchView? = null
     private var nightOverlay: NightProjectionOverlay? = null
+    private var standby: StandbyController? = null
     /** True while the night overlay is up because "Night overlay while locked" put it up. */
     private var lockedUnitOwnsOverlay = false
 
@@ -968,7 +970,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
             container.addView(bar)
             rendererBanner = bar
             bar.bringToFront()
-            nightOverlay?.takeIf { it.visibility == View.VISIBLE }?.bringToFront()
+            raiseOverlays()
             // One-shot: offering the escape once is enough. Clearing the flag here (not only on
             // "Yes") stops the banner from re-appearing on every future session if the user drives
             // off without tapping. Auto-dismiss after 10 s so it never blocks the bottom bar (#1324).
@@ -1085,7 +1087,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
             container.addView(bar)
             autoStartOfferBanner = bar
             bar.bringToFront()
-            nightOverlay?.takeIf { it.visibility == View.VISIBLE }?.bringToFront()
+            raiseOverlays()
 
             autoStartOfferTimer?.cancel()
             autoStartOfferTimer = object : CountDownTimer(AutoStartOfferPolicy.OFFER_TIMEOUT_MS, 1000L) {
@@ -1395,6 +1397,22 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
             }
             night.onHidden = { commManager.dimState.resumeAfterOverlay() }
         }
+        // The standby screen: over Android Auto while connected and nothing is navigating. It sits
+        // above the night overlay's slot but steps aside whenever that overlay or a locked unit is up.
+        standby = StandbyController(
+            activity = this,
+            lifecycleOwner = this,
+            container = container,
+            sendKey = { code ->
+                commManager.send(code, true)
+                commManager.send(code, false)
+            },
+            isCallActive = {
+                val mode = audioModeOrNormal()
+                CallState.isCallActive(mode, MicRecorder.holdsCommunicationMode) || CallState.isCallStarting(mode)
+            },
+            isSuppressed = { LockedInputPolicy.engaged || nightOverlay?.visibility == View.VISIBLE },
+        ).also { it.attach() }
         dimmerView = ProjectionDimmerView(this).also { dimmer ->
             container.addView(dimmer, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1466,6 +1484,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
     override fun onPause() {
         clearTwoFingerTracking()
         isForeground = false
+        standby?.onPause()
         stopIdleRelock()
         AppLog.i("AapProjectionActivity: onPause")
         super.onPause()
@@ -1541,6 +1560,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
         super.onResume()
         isForeground = true
         userLeftDeliberately = false
+        standby?.onResume()
         // Again here: the setting may have changed in the settings screen.
         applyShowOverLockScreen()
         refreshLockedInput("resume")
@@ -2550,6 +2570,12 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
         sendBroadcast(Intent(AapService.ACTION_RAISE_PROJECTION).apply { setPackage(packageName) })
     }
 
+    /** Keeps the standby screen and the night overlay above whatever the projection just added. */
+    private fun raiseOverlays() {
+        standby?.raise()
+        nightOverlay?.takeIf { it.visibility == View.VISIBLE }?.bringToFront()
+    }
+
     private fun audioModeOrNormal(): Int = try {
         (getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager).mode
     } catch (e: Exception) {
@@ -2614,6 +2640,8 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
             }
             return true
         }
+        // The standby screen takes every touch while it is up, and the chip's own; the rest goes on.
+        if (standby?.handleTouch(ev) == true) return true
         nightOverlay?.takeIf { it.visibility == View.VISIBLE }?.let {
             it.dispatchTouchEvent(ev)
             return true
@@ -3254,6 +3282,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
     }
 
     override fun onDestroy() {
+        standby?.detach()
         clearTwoFingerTracking()
         // TextureView/GLES destruction can arrive after this activity removes its callback.
         // Stop our target now, while it is still valid, without touching a replacement owner.
@@ -3477,7 +3506,7 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
         projectionView.addCallback(this)
         placeDimmer()
         performanceOverlay.bringToFront()
-        nightOverlay?.takeIf { it.visibility == View.VISIBLE }?.bringToFront()
+        raiseOverlays()
     }
 
     private fun attachPerformanceOverlay() {
@@ -3485,6 +3514,6 @@ class AapProjectionActivity : SurfaceActivity(), IProjectionView.Callbacks, Vide
         videoDecoder.onFpsChanged = performanceOverlay.fpsListener
         performanceOverlay.start()
         placeDimmer()
-        nightOverlay?.takeIf { it.visibility == View.VISIBLE }?.bringToFront()
+        raiseOverlays()
     }
 }
