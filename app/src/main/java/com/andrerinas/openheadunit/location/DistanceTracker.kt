@@ -20,6 +20,7 @@ object DistanceTracker {
     private const val PREFS = "distance_tracker"
     private const val KEY_ODO = "odometer-m"
     private const val KEY_TRIP = "trip-a-m"
+    private const val KEY_TRIP_MOVING = "trip-a-moving-ms"
 
     private const val MAX_ACCURACY_M = 30f
     private const val MAX_GAP_MS = 60_000L
@@ -32,6 +33,7 @@ object DistanceTracker {
     private var prefs: SharedPreferences? = null
     private var odometerM = 0.0
     private var tripM = 0.0
+    private var tripMovingMs = 0L
     private var unsavedM = 0.0
     private var lastFix: Location? = null
 
@@ -47,6 +49,7 @@ object DistanceTracker {
             prefs = stored
             odometerM += Double.fromBits(stored.getLong(KEY_ODO, 0.0.toRawBits()))
             tripM += Double.fromBits(stored.getLong(KEY_TRIP, 0.0.toRawBits()))
+            tripMovingMs += stored.getLong(KEY_TRIP_MOVING, 0L)
             saveLocked()
         }
     }
@@ -71,6 +74,7 @@ object DistanceTracker {
             if (meters <= 0.0 || meters / seconds > MAX_SPEED_MS) return
             odometerM += meters
             tripM += meters
+            tripMovingMs += dtMs
             unsavedM += meters
             if (unsavedM >= SAVE_EVERY_M) saveLocked()
         }
@@ -80,9 +84,13 @@ object DistanceTracker {
 
     fun tripKm(): Double = synchronized(lock) { tripM / 1000.0 }
 
+    /** Time spent moving since the last trip reset, the standby screen's Ride time. */
+    fun rideTimeMs(): Long = synchronized(lock) { tripMovingMs }
+
     fun resetTrip() {
         synchronized(lock) {
             tripM = 0.0
+            tripMovingMs = 0L
             saveLocked()
         }
     }
@@ -105,6 +113,7 @@ object DistanceTracker {
         prefs?.edit()
             ?.putLong(KEY_ODO, odometerM.toRawBits())
             ?.putLong(KEY_TRIP, tripM.toRawBits())
+            ?.putLong(KEY_TRIP_MOVING, tripMovingMs)
             ?.apply()
     }
 }
