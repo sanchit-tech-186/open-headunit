@@ -2143,6 +2143,11 @@ class Settings(private val context: Context) {
         get() = prefs.getBoolean("show-home-clock", true)
         set(value) { prefs.edit().putBoolean("show-home-clock", value).apply() }
 
+    /** The standby screen over Android Auto while nothing is navigating. On by default in this fork. */
+    var standbyEnabled: Boolean
+        get() = prefs.getBoolean("standby-enabled", true)
+        set(value) { prefs.edit().putBoolean("standby-enabled", value).apply() }
+
     /** The dial, odometer and trip cluster on the standby home. On by default in this fork. */
     var showHomeCluster: Boolean
         get() = prefs.getBoolean("show-home-cluster", true)
