@@ -31,6 +31,7 @@ import android.net.ConnectivityManager
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.activityViewModels
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.doOnLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -76,7 +77,8 @@ import com.andrerinas.openheadunit.connection.self.SelfLauncherManager
 import com.andrerinas.openheadunit.utils.BluetoothHelper
 import com.andrerinas.openheadunit.location.DistanceTracker
 import com.andrerinas.openheadunit.location.LocationHolder
-import com.andrerinas.openheadunit.view.HomeClusterView
+import com.andrerinas.openheadunit.view.StandbyClusterOverlay
+import com.andrerinas.openheadunit.utils.LastPlayedStore
 import com.andrerinas.openheadunit.connection.usb.UsbAccessoryMode
 import com.andrerinas.openheadunit.connection.usb.UsbPermissionAskPolicy
 import com.andrerinas.openheadunit.connection.usb.UsbPermissionAsks
@@ -154,7 +156,7 @@ class HomeFragment : Fragment() {
     private var homeInfoTicker: Job? = null
     private var gpsListener: LocationListener? = null
     private var gpsSpeedKmh: Int? = null
-    private var clusterView: HomeClusterView? = null
+    private var homeDash: StandbyClusterOverlay? = null
     /** The launcher home on a small screen, where the main button's card gives way to the rest. */
     private var compactHome = false
     /** The launcher home on a very wide unit, where the favorites sit beside the card. */
@@ -239,12 +241,27 @@ class HomeFragment : Fragment() {
         primaryCancel = container.findViewById(R.id.home_primary_cancel)
         favoriteSlots = HomeUiHelper.favoriteSlotIds.mapNotNull { container.findViewById(it) }
         DistanceTracker.init(container.context)
-        clusterView = container.findViewById<HomeClusterView>(R.id.home_cluster)?.also { cluster ->
-            cluster.setOnLongClickListener {
-                DistanceTracker.resetTrip()
-                renderCluster()
-                ToastUtils.showToast(cluster.context, cluster.context.getString(R.string.home_trip_reset), Toast.LENGTH_SHORT)
-                true
+        // The home's dashboard: the standby look, laid over the main card. The card underneath keeps
+        // doing every bit of the connecting; this only shows it and passes the taps on.
+        homeDash = (container.findViewById<View>(R.id.home_primary_card) as? FrameLayout)?.let { card ->
+            StandbyClusterOverlay(container.context).also { dash ->
+                dash.homeMode = true
+                dash.controlsEnabled = false
+                dash.visibility = View.GONE
+                dash.onOpenAndroidAuto = { primaryAction?.performClick() }
+                dash.onCancel = { primaryCancel?.performClick() }
+                dash.onLockedControlTap = {
+                    ToastUtils.showToast(
+                        dash.context, dash.context.getString(R.string.standby_connect_to_control), Toast.LENGTH_SHORT
+                    )
+                }
+                dash.onResetTrip = {
+                    DistanceTracker.resetTrip()
+                    renderCluster()
+                    ToastUtils.showToast(dash.context, dash.context.getString(R.string.home_trip_reset), Toast.LENGTH_SHORT)
+                }
+                dash.setOnLongClickListener { card.performLongClick() }
+                card.addView(dash, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
             }
         }
         pageCount = 1
@@ -685,47 +702,39 @@ class HomeFragment : Fragment() {
         renderCluster()
     }
 
-    /**
-     * Whether the main page can hold the cluster without squeezing the card below what its
-     * content needs. Measured from the card's own content and the favorites row, never from the
-     * cluster's current size, so showing it cannot flip the answer.
-     */
-    private fun clusterHasRoom(): Boolean {
-        val root = view ?: return false
-        val main = root.findViewById<View>(R.id.home_page_main) ?: return false
-        val card = root.findViewById<View>(R.id.home_primary_card) ?: return false
-        if (main.height <= 0) {
-            // Not laid out yet: ask again once it is, but never from an already laid out view.
-            if (!main.isLaidOut) main.doOnLayout { renderCluster() }
+    /** The dashboard needs a card of a certain size to be worth showing; smaller, the plain card stays. */
+    private fun dashHasRoom(): Boolean {
+        val card = view?.findViewById<View>(R.id.home_primary_card) ?: return false
+        if (card.width <= 0 || card.height <= 0) {
+            if (!ViewCompat.isLaidOut(card)) card.doOnLayout { renderCluster() }
             return false
         }
-        val gap = resources.getDimensionPixelSize(R.dimen.home_gap)
-        val area = root.findViewById<View>(R.id.home_favorites_area)
-        val below = if (area != null && area.visibility == View.VISIBLE && area.parent === main) area.height + gap else 0
-        val clusterMin = (CLUSTER_MIN_HEIGHT_DP * resources.displayMetrics.density).toInt()
-        return main.height - below >= cardMinimumHeight(card) + gap + clusterMin
+        val density = resources.displayMetrics.density
+        return card.height >= DASH_MIN_HEIGHT_DP * density && card.width >= DASH_MIN_WIDTH_DP * density
     }
 
     /**
-     * The standby cluster: shown only while the home is idle, on a layout with room (not the
-     * compact or side-by-side launcher homes, where the main page is not a plain column).
+     * Paints the dashboard over the main card and keeps it in step with the card underneath: the
+     * label of the main button, its line above, and whether Cancel is up.
      */
     private fun renderCluster() {
         val ctx = context ?: return
-        val cluster = clusterView ?: return
-        val idle = decision?.let { HomePagesHintPolicy.isIdle(it.status) } ?: true
-        val show = App.provide(ctx).settings.showHomeCluster && idle &&
-            !compactHome && !ultrawideHome && clusterHasRoom()
-        cluster.visibility = if (show) View.VISIBLE else View.GONE
+        val dash = homeDash ?: return
+        val show = App.provide(ctx).settings.showHomeCluster && dashHasRoom()
+        dash.visibility = if (show) View.VISIBLE else View.GONE
         if (!show) return
-        val palette = homePalette(ctx)
-        val accent = ContextCompat.getColor(
-            ctx,
-            if (palette.mode == HomeThemePolicy.Mode.EXTREME_DARK) R.color.home_cluster_accent_extreme
-            else R.color.home_cluster_accent
+        dash.setReadings(gpsSpeedKmh, DistanceTracker.odometerKm(), DistanceTracker.tripKm(), DistanceTracker.rideTimeMs())
+        val last = LastPlayedStore.load(ctx)
+        dash.setMedia(last.title, last.artist, last.art, null)
+        val actionView = primaryAction
+        val label = (actionView as? TextView)?.text?.toString().orEmpty()
+        val sub = view?.findViewById<TextView>(R.id.home_primary_subtitle)?.text?.toString().orEmpty()
+        dash.setConnectInfo(
+            label = label,
+            sub = sub,
+            actionVisible = actionView?.visibility == View.VISIBLE,
+            cancelVisible = primaryCancel?.visibility == View.VISIBLE
         )
-        cluster.setColors(palette.panel, palette.panelStroke, palette.text, palette.textMuted, accent, palette.slotStroke)
-        cluster.setReadings(gpsSpeedKmh, DistanceTracker.odometerKm(), DistanceTracker.tripKm())
     }
 
     // The format follows the unit's locale and its 12/24 hour setting, which is what the driver
@@ -3447,7 +3456,8 @@ class HomeFragment : Fragment() {
         private const val CLOCK_SLACK_MS = 250L
         private const val SPEED_INTERVAL_MS = 1_000L
         /** The least height the cluster gets; below it the cluster steps aside for the card. */
-        private const val CLUSTER_MIN_HEIGHT_DP = 110
+        private const val DASH_MIN_HEIGHT_DP = 150
+        private const val DASH_MIN_WIDTH_DP = 300
         /** Older than this and the speed is shown as unknown: a stale reading is worse than none. */
         private const val SPEED_MAX_AGE_MS = 10_000L
         /** Where the main button's card stops fitting and the favorites take over. */
