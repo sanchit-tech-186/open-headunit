@@ -69,6 +69,8 @@ class StandbyController(
 
     private var speedKmh: Int? = null
     private var lastFixAtMs = 0L
+    private var lastTouchAtMs = 0L
+    private var lastReason: String? = null
 
     private val showRunnable = Runnable {
         showPending = false
@@ -85,8 +87,13 @@ class StandbyController(
                 evaluate()
             }
             if (lastFixAtMs != 0L && SystemClock.elapsedRealtime() - lastFixAtMs > FIX_STALE_MS) speedKmh = null
+            // A peek at Android Auto ends by itself once nobody has touched the screen for a while.
+            if (peeking && SystemClock.elapsedRealtime() - lastTouchAtMs > PEEK_IDLE_MS) {
+                peeking = false
+            }
             // Cheap, and it catches the night overlay or a locked unit changing without telling us.
             evaluate()
+            ensureOnTop()
             pushReadings()
             handler.postDelayed(this, TICK_MS)
         }
@@ -114,6 +121,7 @@ class StandbyController(
         overlay.onNext = { sendKey(KeyEvent.KEYCODE_MEDIA_NEXT) }
         overlay.onOpenAndroidAuto = {
             peeking = true
+            lastTouchAtMs = SystemClock.elapsedRealtime()
             evaluate()
         }
         overlay.onResetTrip = {
@@ -203,6 +211,7 @@ class StandbyController(
      * to Android Auto as usual.
      */
     fun handleTouch(ev: MotionEvent): Boolean {
+        lastTouchAtMs = SystemClock.elapsedRealtime()
         val target: View = when {
             overlay.visibility == View.VISIBLE -> overlay
             chip.visibility == View.VISIBLE && insideChip(ev) -> chip
@@ -237,6 +246,8 @@ class StandbyController(
         if (nowNavigating && !navigating) peeking = false
         navigating = nowNavigating
         overlay.setMedia(content.title, content.artist, content.art, content.isPlaying)
+        // Kept for the home screen, which shows it while nothing is connected.
+        com.andrerinas.openheadunit.utils.LastPlayedStore.save(activity, content.title, content.artist, content.art)
         evaluate()
     }
 
@@ -246,11 +257,26 @@ class StandbyController(
         true
     }
 
-    private fun eligible(): Boolean =
-        resumed && enabled() && !sessionOff && !navigating && !callActive && !peeking && !isSuppressed()
+    private fun blockReason(): String? = when {
+        !resumed -> "the projection is not in front"
+        !enabled() -> "standby is switched off"
+        sessionOff -> "standby is off until the next connection"
+        navigating -> "Maps is navigating"
+        callActive -> "a call is on"
+        peeking -> "Android Auto is being used"
+        isSuppressed() -> "the night overlay or a locked unit is up"
+        else -> null
+    }
+
+    private fun eligible(): Boolean = blockReason() == null
 
     private fun evaluate() {
-        if (eligible()) {
+        val reason = blockReason()
+        if (reason != lastReason) {
+            lastReason = reason
+            AppLog.i("StandbyController: " + (reason?.let { "held back, because $it" } ?: "free to show"))
+        }
+        if (reason == null) {
             if (!showing && !showPending) {
                 showPending = true
                 handler.postDelayed(showRunnable, SHOW_DELAY_MS)
@@ -271,6 +297,33 @@ class StandbyController(
             overlay.bringToFront()
         }
         updateChip()
+    }
+
+    /**
+     * The projection can add its video surface after us, which would hide the standby screen behind
+     * Android Auto while it still takes the touches. Put ours back on top, with the night overlay
+     * and the dimmer above it as they were.
+     */
+    private fun ensureOnTop() {
+        val mine = if (showing) overlay else if (chip.visibility == View.VISIBLE) chip else return
+        var lastForeign = -1
+        for (i in 0 until container.childCount) {
+            val v = container.getChildAt(i)
+            if (v === overlay || v === chip || v is ProjectionDimmerView || v is NightProjectionOverlay) continue
+            lastForeign = i
+        }
+        if (container.indexOfChild(mine) > lastForeign) return
+        if (showing) overlay.bringToFront()
+        if (chip.visibility == View.VISIBLE) chip.bringToFront()
+        val night = ArrayList<View>()
+        val dimmers = ArrayList<View>()
+        for (i in 0 until container.childCount) {
+            val v = container.getChildAt(i)
+            if (v is NightProjectionOverlay) night.add(v)
+            if (v is ProjectionDimmerView) dimmers.add(v)
+        }
+        night.forEach { it.bringToFront() }
+        dimmers.forEach { it.bringToFront() }
     }
 
     private fun updateChip() {
@@ -343,5 +396,6 @@ class StandbyController(
         const val TICK_MS = 1_000L
         const val GPS_INTERVAL_MS = 1_000L
         const val FIX_STALE_MS = 5_000L
+        const val PEEK_IDLE_MS = 15_000L
     }
 }
