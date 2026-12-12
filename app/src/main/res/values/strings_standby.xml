@@ -6,4 +6,6 @@
     <string name="standby_chip">Standby</string>
     <string name="standby_off_for_session">Standby is off until the next connection</string>
     <string name="standby_set_odometer">Set odometer (km)</string>
+    <string name="standby_connect">Connect</string>
+    <string name="standby_connect_to_control">Connect to control the music</string>
 </resources>
