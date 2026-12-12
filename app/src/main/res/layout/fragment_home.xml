@@ -149,16 +149,6 @@
                 android:divider="@drawable/home_gap"
                 android:showDividers="middle">
 
-                <!-- Standby cluster: dial, speed, odometer, trip. HomeFragment.renderCluster shows it
-                     only while idle on a screen with room, so it never takes the card's height. -->
-                <com.andrerinas.openheadunit.view.HomeClusterView
-                    android:id="@+id/home_cluster"
-                    android:layout_width="match_parent"
-                    android:layout_height="0dp"
-                    android:layout_weight="1"
-                    android:longClickable="true"
-                    android:visibility="gone" />
-
                 <include layout="@layout/view_home_primary_card" />
 
                 <include layout="@layout/view_home_favorites" />
